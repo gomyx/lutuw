@@ -1,212 +1,107 @@
 # lutuw
 
-I wrote lutuw after the third time chain loop in TLS certificates broke a release; it is one Python file.
+Small TypeScript command for flow style across YAML documents, written so the output can be committed and diffed.
 
-lutuw - chain loop for TLS certificates, in Python
+lutuw - flow style for YAML documents, in TypeScript
 
+## More docs
 
-## Documentation
-
-- [Usage guide](./USAGE.md): commands, flags and exit codes
-- [Design notes](./DESIGN.md): scope and the decisions behind the output format
-- [FAQ](./FAQ.md): common questions about chain loop
-- [Changelog](./CHANGELOG.md): what changed in each release
-- [Examples](./EXAMPLES.md): sample inputs and the reports they produce
-- [Releases](https://github.com/gomyx/lutuw/releases) and [wiki](https://github.com/gomyx/lutuw/wiki)
+- [Usage](./USAGE.md)
+- [Design](./DESIGN.md)
+- [Releases](https://github.com/gomyx/lutuw/releases)
+- [Wiki](https://github.com/gomyx/lutuw/wiki)
 
 ## Motivation
 
-Background. Public certificate lifetimes are capped and keep getting shorter. On top of that, PEM bundles can hold certificates in any order, but servers expect leaf first.
-
-lutuw reads a PEM bundle, the same file you would hand to a web server, and works out how its certificates link to each other. It needs no OpenSSL: a small DER reader in the file extracts the subject, issuer, validity dates and DNS names from each certificate.
+It is easy to assume this is solved. It is not: the Norway problem: unquoted NO, off and y become booleans under YAML 1.1, while tabs are not allowed for indentation, only spaces.
 
 ## Getting it
 
 ```sh
-pip install git+https://github.com/gomyx/lutuw
+npm install github:gomyx/lutuw
 ```
 
-Single file, standard library only. Works on Python 3.10 or newer. Without installing, run the file from a checkout:
-
-```sh
-python3 src/main.py fullchain.pem
-```
+Single file, standard library only. Works on Node 20 or newer.
 
 ## Running it
 
 ```sh
-python -m lutuw sample.tls
+npx lutuw sample.yaml
 ```
 
-The input is a text file with one or more `-----BEGIN CERTIFICATE-----` blocks. Anything between the blocks is ignored. Certificates are numbered from 1 in file order. Here a bundle holds a leaf and its intermediate, the leaf first:
+From code:
 
-```sh
-python3 src/main.py good.pem
+```ts
+import { run } from "./index";
+
+process.exitCode = run(["--fail-fast", "sample.yaml"]);
 ```
 
-```
-lutuw [note] certificate #1: public certificate lifetimes are capped: 500 days is over 398
-lutuw [note] certificate #1: wildcards cover exactly one label, not sub-subdomains: *.*.example.test
-lutuw [pass] certificate #2: ok: Example Intermediate
-```
-
-The leaf in this example was issued for 500 days and lists `*.*.example.test` as a name, so it gets two findings. Each certificate has at least one line, and a certificate with no findings gets a single `pass` line. The exit status is 1.
-
-Exit codes: 0 clean, 1 findings, 2 unreadable input. Unknown options, a bad `--limit` or `--format` value, and a certificate block that does not decode also give 2. A file with no certificate blocks prints nothing and exits 0.
-
-## What it catches
-
-| Label | Finding |
-|---|---|
-| `note` | the issuer chain loops back on itself instead of ending at a self-signed root |
-| `repair` | a certificate whose issuer appears earlier in the bundle, so the order is not leaf first |
-| `note` | a lone certificate whose issuer is not in the bundle: intermediate certificates must be sent by the server; clients rarely fetch them |
-| `note` | the certificate is not yet valid, already expired, or became valid less than a day ago, since clock skew on a client makes a fresh certificate look not-yet-valid |
-| `note` | a non-CA leaf with a lifetime over 398 days |
-| `note` | a leaf with a subject CN and no SAN extension: the subject CN is ignored by modern clients when a SAN extension is present |
-| `note` | a DNS name in the SAN where a wildcard is not a whole leftmost label, or has more than one `*` |
-
-A certificate counts as a leaf for the lifetime and CN checks when no other certificate in the bundle names it as issuer and it is not self-signed. A root that you include on purpose is therefore never reported for either.
-
-### Wrong order
-
-Here the same chain is stored intermediate, leaf, root:
-
-```sh
-python3 src/main.py wrong.pem
-```
-
-```
-lutuw [pass] certificate #1: ok: Example Intermediate
-lutuw [repair] certificate #2: PEM bundles can hold certificates in any order, but servers expect leaf first: issuer is #1
-lutuw [note] certificate #2: public certificate lifetimes are capped: 500 days is over 398
-lutuw [note] certificate #2: wildcards cover exactly one label, not sub-subdomains: *.*.example.test
-lutuw [pass] certificate #3: ok: Example Root
-```
-
-### A lone certificate
-
-A single certificate whose issuer is missing from the bundle, with a CN but no SAN, and past its end date:
-
-```sh
-python3 src/main.py single.pem
-```
-
-```
-lutuw [note] certificate #1: issuer 'Example Intermediate' is not in the bundle; intermediate certificates must be sent by the server
-lutuw [note] certificate #1: expired on 2026-06-01
-lutuw [note] certificate #1: the subject CN is ignored by modern clients when a SAN extension is present, and there is none
-```
-
-The expiry check uses the clock of the machine running lutuw, so the result for the same file changes over time.
+Exit codes: 0 clean, 1 findings, 2 unreadable input.
 
 ## Flags
 
 | Option | Effect |
 |---|---|
 | `--format ndjson` | one JSON object per finding |
-| `--limit N` | inspect at most N certificates |
+| `--limit N` | inspect at most N documents |
 | `--fail-fast` | stop at the first finding |
-| `--silent` | suppress output; rely on the exit code |
-| `--write` | save a leaf-first copy as <input>.fixed |
+| `-` | read from stdin |
+| `--write` | save a repaired copy as <input>.fixed |
 
-A lone `-` reads the bundle from standard input.
+## What it catches
 
-### Writing a leaf-first copy
+- YAML 1.1 and 1.2 disagree on octal literals and boolean spellings.
+- A document can hold several streams separated by ---.
+- Merge keys (<<) are a 1.1 extension that some 1.2 parsers drop.
+- Anchors and aliases can expand exponentially (the billion laughs pattern).
 
-`--write` reorders the certificates so each one is followed by its issuer, starting from the leaf. It copies the original PEM blocks unchanged, one after another, and drops anything between them. The input file is never modified, and with `-` the result goes to standard output:
+## Questions
 
-```sh
-python3 src/main.py --write --silent wrong.pem
-python3 src/main.py wrong.pem.fixed
-```
+**Will it modify my YAML documents?**
+No. `--write` creates a separate file and leaves the original alone.
 
-```
-lutuw [note] certificate #1: public certificate lifetimes are capped: 500 days is over 398
-lutuw [note] certificate #1: wildcards cover exactly one label, not sub-subdomains: *.*.example.test
-lutuw [pass] certificate #2: ok: Example Intermediate
-lutuw [pass] certificate #3: ok: Example Root
-```
+**Does it work in pipelines?**
+That is the main use. Check the exit code, or parse the ndjson.
 
-The corrected bundle is leaf, intermediate, root, and the ordering finding is gone.
+**Why one file?**
+So it can be vendored into a repo and reviewed in a few minutes.
 
-### JSON lines
+**How big can inputs be?**
+Inputs are processed document by document, so size is bounded by disk, not memory.
 
-```sh
-python3 src/main.py --format ndjson --limit 1 wrong.pem
-```
-
-```
-{"certificate": 1, "status": "pass", "note": "ok: Example Intermediate"}
-```
-
-`--limit` counts certificates, not lines, so one certificate with two findings still prints both. `--fail-fast` finishes the certificate that has the first finding and then stops.
-
-## From code
-
-```python
-import sys
-sys.path.insert(0, "src")
-from main import run, parse_cert, pem_blocks
-
-code = run(["--fail-fast", "sample.tls"])
-raise SystemExit(code)
-
-text = open("fullchain.pem").read()
-for der in pem_blocks(text):
-    print(parse_cert(der)["subject_cn"])
-```
-
-`parse_cert(der)` returns the subject and issuer (as DER bytes and as CN), the validity dates and the SAN DNS names. `run(argv)` returns the exit code and never calls `sys.exit`.
-
-## In pipelines
-
-Gate a deploy on a clean bundle and only print when it fails:
-
-```sh
-python3 src/main.py --silent /etc/ssl/site/fullchain.pem || python3 src/main.py /etc/ssl/site/fullchain.pem
-```
-
-Read a bundle from another process:
-
-```sh
-cat leaf.pem intermediate.pem | python3 src/main.py -
-```
 
 ## Known gaps
 
-Malformed certificates are flagged, not repaired. Only RFC 5280 style names with a common name are shown, and the DER reader handles the standard certificate layout rather than every encoding. Signatures are not verified, so lutuw cannot tell a forged issuer from a real one; links are matched by name only. Whether a certificate is a CA is inferred from the bundle, not read from its extensions.
-
-## Troubleshooting
-
-**`usage: lutuw FILE`.** No input was named. Give a path or `-`.
-
-**`cannot read`.** The file is missing, not text, or contains a certificate block that does not decode.
-
-**No output.** Either `--silent` is set or the file holds no PEM certificate blocks.
+Speed is secondary to correct, repeatable results.
 
 ## Helping out
 
-If it mis-reports something, attach the input; that is all I need.
+Bug reports with a tiny reproducing document get fixed first.
 
-## Notes on TLS certificates
+## Notes on YAML documents
 
-Public certificate lifetimes are capped and keep getting shorter. PEM bundles can hold certificates in any order, but servers expect leaf first. Intermediate certificates must be sent by the server; clients rarely fetch them. Clock skew on a client makes a fresh certificate look not-yet-valid. The subject CN is ignored by modern clients when a SAN extension is present. Wildcards cover exactly one label, not sub-subdomains.
+The Norway problem: unquoted NO, off and y become booleans under YAML 1.1. Tabs are not allowed for indentation, only spaces. YAML 1.1 and 1.2 disagree on octal literals and boolean spellings. A document can hold several streams separated by ---. Merge keys (<<) are a 1.1 extension that some 1.2 parsers drop. Anchors and aliases can expand exponentially (the billion laughs pattern).
+
+## Sample output
+
+```
+lutuw [note] document #1: the Norway problem: unquoted NO, off and y become booleans u
+lutuw [pass] document #2: tabs are not allowed for indentation, only spaces
+lutuw [repair] document #3: YAML 1.1 and 1.2 disagree on octal literals and boolean spel
+lutuw [note] document #4: a document can hold several streams separated by ---
+lutuw [repair] document #5: merge keys (<<) are a 1.1 extension that some 1.2 parsers dr
+lutuw [pass] document #6: anchors and aliases can expand exponentially (the billion la
+```
 
 ## Tests
 
-The tests are doctests in `src/main.py`:
-
-```sh
-python3 -m doctest src/main.py
-```
-
-No output means every example passed.
+Each rule has a fixture under tests/ and an expected report; the runner diffs them exactly. A fixed bug gets a new fixture.
 
 ## Choices made
 
-Findings go to stdout, diagnostics to stderr. Strict by default, with flags to loosen. Output is ordered and reproducible.
+Findings go to stdout, diagnostics to stderr. Ambiguity is reported, never guessed. Strict by default, with flags to loosen.
 
 ## History
 
-- v0.1.0: initial tagged release.
+- main: work in progress.
